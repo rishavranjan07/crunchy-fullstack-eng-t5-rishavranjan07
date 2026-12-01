@@ -1,0 +1,98 @@
+name: PR CI — Lint, Test & Docker Size Budget
+
+on:
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend-ci:
+    name: Backend Lint, Test & Docker Build
+    runs-on: ubuntu-latest
+    services:
+      mongo:
+        image: mongo:7
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand(\"ping\").ok'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: backend/package-lock.json
+
+      - working-directory: backend
+        run: npm ci
+
+      - working-directory: backend
+        run: npm run lint
+
+      - working-directory: backend
+        env:
+          NODE_ENV: test
+          APP_ENV: test
+          LOG_LEVEL: silent
+          MONGODB_URI: mongodb://127.0.0.1:27017/taskflow_ci
+          JWT_ACCESS_SECRET: ci_test_access_secret_at_least_32_characters_long
+          JWT_REFRESH_SECRET: ci_test_refresh_secret_at_least_32_characters_long
+          STRIPE_SECRET_KEY: sk_test_ci_placeholder
+          STRIPE_PUBLISHABLE_KEY: pk_test_ci_placeholder
+          STRIPE_WEBHOOK_SECRET: whsec_ci_placeholder
+        run: npm test
+
+      - name: Build multi-stage backend image & check size budget (< 220 MB)
+        run: |
+          docker build -t taskflow-backend:pr-${{ github.event.number }} ./backend
+          SIZE_BYTES=$(docker image inspect taskflow-backend:pr-${{ github.event.number }} --format='{{.Size}}')
+          SIZE_MB=$((SIZE_BYTES / 1024 / 1024))
+          echo "Backend image size: ${SIZE_MB} MB"
+          if [ "$SIZE_BYTES" -gt 230686720 ]; then
+            echo "ERROR: Backend image (${SIZE_MB} MB) exceeded 220 MB budget!"
+            exit 1
+          fi
+          if docker run --rm taskflow-backend:pr-${{ github.event.number }} ls -la /app/.env 2>/dev/null; then
+            echo "ERROR: .env found inside Docker image!"
+            exit 1
+          fi
+
+  frontend-ci:
+    name: Frontend Lint, Test, Build & Docker Budget
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - working-directory: frontend
+        run: npm ci
+
+      - working-directory: frontend
+        run: npm run lint
+
+      - working-directory: frontend
+        run: npm test
+
+      - working-directory: frontend
+        run: npm run build
+
+      - name: Build multi-stage frontend image & check size budget (< 60 MB)
+        run: |
+          docker build -t taskflow-frontend:pr-${{ github.event.number }} ./frontend
+          SIZE_BYTES=$(docker image inspect taskflow-frontend:pr-${{ github.event.number }} --format='{{.Size}}')
+          SIZE_MB=$((SIZE_BYTES / 1024 / 1024))
+          echo "Frontend image size: ${SIZE_MB} MB"
+          if [ "$SIZE_BYTES" -gt 62914560 ]; then
+            echo "ERROR: Frontend image (${SIZE_MB} MB) exceeded 60 MB budget!"
+            exit 1
+          fi

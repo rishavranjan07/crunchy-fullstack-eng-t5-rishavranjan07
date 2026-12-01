@@ -1,0 +1,23 @@
+{
+  "name": "crunchy-fullstack-eng-t5-rishavranjan07",
+  "version": "1.0.0",
+  "description": "TaskFlow Pro - MERN Capstone with Auth, Stripe Test Mode, Feature Flags, CI/CD, and Load Testing",
+  "private": true,
+  "scripts": {
+    "dev:backend": "npm --prefix backend run dev:local",
+    "dev:frontend": "npm --prefix frontend run dev",
+    "lint:backend": "npm --prefix backend run lint",
+    "lint:frontend": "npm --prefix frontend run lint",
+    "lint": "npm run lint:backend && npm run lint:frontend",
+    "test:backend": "npm --prefix backend test",
+    "test:frontend": "npm --prefix frontend test",
+    "test": "npm run test:backend && npm run test:frontend",
+    "build:frontend": "npm --prefix frontend run build",
+    "load-test": "artillery run load-tests/artillery.yml"
+  },
+  "devDependencies": {
+    "artillery": "^2.0.21"
+  },
+  "author": "Rishav Ranjan",
+  "license": "ISC"
+}

@@ -1,0 +1,63 @@
+name: Emergency Rollback (< 5 min SLA)
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target environment
+        required: true
+        type: choice
+        options: [staging, production]
+      target_sha:
+        description: Known-good commit SHA in GHCR
+        required: true
+        type: string
+      reason:
+        description: Incident reason
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+  BACKEND_IMAGE: ghcr.io/${{ github.repository_owner }}/taskflow-pro-backend
+  FRONTEND_IMAGE: ghcr.io/${{ github.repository_owner }}/taskflow-pro-frontend
+
+jobs:
+  rollback:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: echo "START_TS=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - run: |
+          docker pull "${{ env.BACKEND_IMAGE }}:${{ inputs.target_sha }}"
+          docker tag "${{ env.BACKEND_IMAGE }}:${{ inputs.target_sha }}" "${{ env.BACKEND_IMAGE }}:${{ inputs.environment }}"
+          docker push "${{ env.BACKEND_IMAGE }}:${{ inputs.environment }}"
+
+          docker pull "${{ env.FRONTEND_IMAGE }}:${{ inputs.target_sha }}"
+          docker tag "${{ env.FRONTEND_IMAGE }}:${{ inputs.target_sha }}" "${{ env.FRONTEND_IMAGE }}:${{ inputs.environment }}"
+          docker push "${{ env.FRONTEND_IMAGE }}:${{ inputs.environment }}"
+      - run: |
+          if [ "${{ inputs.environment }}" = "staging" ]; then
+            HOOK_BACK="${{ secrets.RENDER_STAGING_BACKEND_HOOK }}"
+            HOOK_FRONT="${{ secrets.RENDER_STAGING_FRONTEND_HOOK }}"
+          else
+            HOOK_BACK="${{ secrets.RENDER_PROD_BACKEND_HOOK }}"
+            HOOK_FRONT="${{ secrets.RENDER_PROD_FRONTEND_HOOK }}"
+          fi
+          curl -fsSL -X POST "$HOOK_BACK"
+          if [ -n "$HOOK_FRONT" ]; then curl -fsSL -X POST "$HOOK_FRONT"; fi
+      - env:
+          TARGET_URL: ${{ inputs.environment == 'staging' && vars.STAGING_BACKEND_URL || vars.PROD_BACKEND_URL }}
+        run: |
+          if [ -n "$TARGET_URL" ]; then node scripts/verify-deploy.mjs; fi
+          echo "Rollback to ${{ inputs.target_sha }} finished in $(($(date +%s) - START_TS))s (${{ inputs.reason }})"

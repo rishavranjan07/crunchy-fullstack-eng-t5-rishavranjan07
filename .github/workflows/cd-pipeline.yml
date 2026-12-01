@@ -1,0 +1,133 @@
+name: CD Pipeline — Build, Staging Deploy & Manual Production Promotion
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+  BACKEND_IMAGE: ghcr.io/${{ github.repository_owner }}/taskflow-pro-backend
+  FRONTEND_IMAGE: ghcr.io/${{ github.repository_owner }}/taskflow-pro-frontend
+
+jobs:
+  verify-and-build:
+    name: Verify, Build & Push Immutable Images
+    runs-on: ubuntu-latest
+    services:
+      mongo:
+        image: mongo:7
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand(\"ping\").ok'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - working-directory: backend
+        env:
+          NODE_ENV: test
+          APP_ENV: test
+          LOG_LEVEL: silent
+          MONGODB_URI: mongodb://127.0.0.1:27017/taskflow_ci
+          JWT_ACCESS_SECRET: ci_test_access_secret_at_least_32_characters_long
+          JWT_REFRESH_SECRET: ci_test_refresh_secret_at_least_32_characters_long
+          STRIPE_SECRET_KEY: sk_test_ci_placeholder
+          STRIPE_PUBLISHABLE_KEY: pk_test_ci_placeholder
+          STRIPE_WEBHOOK_SECRET: whsec_ci_placeholder
+        run: |
+          npm ci
+          npm run lint
+          npm test
+
+      - working-directory: frontend
+        run: |
+          npm ci
+          npm run lint
+          npm test
+          npm run build
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - run: |
+          docker build --build-arg GIT_SHA=${{ github.sha }} -t ${{ env.BACKEND_IMAGE }}:${{ github.sha }} -t ${{ env.BACKEND_IMAGE }}:staging ./backend
+          docker push ${{ env.BACKEND_IMAGE }}:${{ github.sha }}
+          docker push ${{ env.BACKEND_IMAGE }}:staging
+
+          docker build --build-arg VITE_API_BASE_URL=${{ vars.STAGING_API_URL || '' }} -t ${{ env.FRONTEND_IMAGE }}:${{ github.sha }} -t ${{ env.FRONTEND_IMAGE }}:staging ./frontend
+          docker push ${{ env.FRONTEND_IMAGE }}:${{ github.sha }}
+          docker push ${{ env.FRONTEND_IMAGE }}:staging
+
+  deploy-staging:
+    name: Automated Deploy -> Staging
+    needs: verify-and-build
+    runs-on: ubuntu-latest
+    environment:
+      name: staging
+      url: ${{ vars.STAGING_FRONTEND_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          if [ -z "${{ secrets.RENDER_STAGING_BACKEND_HOOK }}" ]; then
+            echo "::error::Missing RENDER_STAGING_BACKEND_HOOK in staging environment"
+            exit 1
+          fi
+          curl -fsSL -X POST "${{ secrets.RENDER_STAGING_BACKEND_HOOK }}"
+          if [ -n "${{ secrets.RENDER_STAGING_FRONTEND_HOOK }}" ]; then
+            curl -fsSL -X POST "${{ secrets.RENDER_STAGING_FRONTEND_HOOK }}"
+          fi
+      - if: vars.STAGING_BACKEND_URL != ''
+        env:
+          TARGET_URL: ${{ vars.STAGING_BACKEND_URL }}
+        run: node scripts/verify-deploy.mjs
+
+  promote-production:
+    name: Manual Promotion -> Production
+    needs: deploy-staging
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: ${{ vars.PROD_FRONTEND_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - run: |
+          docker pull ${{ env.BACKEND_IMAGE }}:${{ github.sha }}
+          docker tag ${{ env.BACKEND_IMAGE }}:${{ github.sha }} ${{ env.BACKEND_IMAGE }}:production
+          docker push ${{ env.BACKEND_IMAGE }}:production
+
+          docker pull ${{ env.FRONTEND_IMAGE }}:${{ github.sha }}
+          docker tag ${{ env.FRONTEND_IMAGE }}:${{ github.sha }} ${{ env.FRONTEND_IMAGE }}:production
+          docker push ${{ env.FRONTEND_IMAGE }}:production
+      - run: |
+          if [ -z "${{ secrets.RENDER_PROD_BACKEND_HOOK }}" ]; then
+            echo "::error::Missing RENDER_PROD_BACKEND_HOOK in production environment"
+            exit 1
+          fi
+          curl -fsSL -X POST "${{ secrets.RENDER_PROD_BACKEND_HOOK }}"
+          if [ -n "${{ secrets.RENDER_PROD_FRONTEND_HOOK }}" ]; then
+            curl -fsSL -X POST "${{ secrets.RENDER_PROD_FRONTEND_HOOK }}"
+          fi
+      - if: vars.PROD_BACKEND_URL != ''
+        env:
+          TARGET_URL: ${{ vars.PROD_BACKEND_URL }}
+        run: node scripts/verify-deploy.mjs

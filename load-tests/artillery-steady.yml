@@ -1,0 +1,40 @@
+config:
+  target: "http://127.0.0.1:5055"
+  phases:
+    - duration: 15
+      arrivalRate: 10
+      maxVusers: 50
+      name: "50 max concurrent active users (authenticated workspace loop)"
+  defaults:
+    headers:
+      Content-Type: "application/json"
+
+scenarios:
+  - name: "Authenticated Active Workspace User (50 Concurrent VUs)"
+    flow:
+      - post:
+          url: "/api/v1/auth/login"
+          json:
+            email: "steady.bench@example.com"
+            password: "LoadPassword123!"
+          capture:
+            - json: "$.data.accessToken"
+              as: "token"
+      - loop:
+          - get:
+              url: "/health"
+          - get:
+              url: "/api/v1/billing/plans"
+          - get:
+              url: "/api/v1/tasks"
+              headers:
+                Authorization: "Bearer {{ token }}"
+          - post:
+              url: "/api/v1/tasks"
+              headers:
+                Authorization: "Bearer {{ token }}"
+              json:
+                title: "Steady-state sprint task"
+                priority: "high"
+          - think: 1
+        count: 5
